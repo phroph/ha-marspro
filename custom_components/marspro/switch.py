@@ -1,12 +1,27 @@
 """Switch platform for Mars Pro integration."""
+import asyncio
 import logging
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import DeviceInfo
-from .const import DOMAIN, ACTUATORS_IHUB10, ACTUATORS_CB43, DEVICE_IHUB10, DEVICE_CB43, PS4_OUTPUTS
+from .climate_config import CONFIG_VERIFY_DELAY, WRITABLE_TYPES
+from .const import (
+    DOMAIN,
+    ACTUATORS_IHUB10,
+    ACTUATORS_CB43,
+    DEVICE_IHUB10,
+    DEVICE_CB43,
+    LIGHT_CHANNELS,
+    PS4_OUTPUTS,
+    SIGNAL_UPDATE_FMT,
+)
 from .actuators import async_set_config_field, async_set_outlet
+from .schedule_config import LIGHT_CHANNEL_LABELS, apply_light_schedule, light_time_period
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,6 +51,9 @@ async def async_setup_entry(
         if ptype == DEVICE_CB43:
             for channel in PS4_OUTPUTS:
                 entities.append(MarsProPs4Switch(state, dev, channel))
+
+        for channel in LIGHT_CHANNELS:
+            entities.append(MarsProLightScheduleEnabledSwitch(state, dev, channel))
 
     async_add_entities(entities)
 
@@ -191,3 +209,93 @@ class MarsProPs4Switch(SwitchEntity):
             ["device", "ps4", self._channel],
             {"mOnOff": 0},
         )
+
+
+class MarsProLightScheduleEnabledSwitch(SwitchEntity):
+    """Enable/disable switch for ``configFile.device.<channel>.timePeriod[0].enabled``."""
+
+    _attr_icon = "mdi:calendar-clock"
+
+    def __init__(self, state: dict, device_info: dict, channel: str) -> None:
+        self._state = state
+        self._serial = device_info["serial"]
+        self._model = device_info["model"]
+        self._channel = channel
+        self._writable = device_info["productType"] in WRITABLE_TYPES
+        label = LIGHT_CHANNEL_LABELS.get(channel, channel)
+        self._attr_unique_id = f"marspro_{self._serial}_{channel}_schedule_enabled"
+        self._attr_name = f"{device_info['name']} {label} Schedule Enabled"
+        self._attr_entity_category = (
+            EntityCategory.CONFIG if self._writable else EntityCategory.DIAGNOSTIC
+        )
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self._serial)},
+            name=device_info["name"],
+            model=device_info["productType"],
+            manufacturer="Mars Hydro",
+        )
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_UPDATE_FMT.format(serial=self._serial),
+                self.async_write_ha_state,
+            )
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        period = light_time_period(self._state, self._serial, self._channel)
+        if period is None or "enabled" not in period:
+            return None
+        return bool(period["enabled"])
+
+    @property
+    def available(self) -> bool:
+        return self.is_on is not None
+
+    async def _async_set_enabled(self, enabled: bool) -> None:
+        if not self._writable:
+            raise HomeAssistantError(
+                f"Writing device.{self._channel}.timePeriod.enabled is only "
+                f"validated on {', '.join(WRITABLE_TYPES)} so far (read-only here)."
+            )
+        sent = await async_set_config_field(
+            self.hass,
+            self._state,
+            self._serial,
+            self._model,
+            ["device", self._channel],
+            transform=lambda cur: apply_light_schedule(cur, enabled=enabled),
+            strict=True,
+        )
+        if not sent:
+            raise HomeAssistantError(
+                f"{self._serial} did not answer the configuration read; "
+                f"{self._channel} schedule was not changed."
+            )
+        await asyncio.sleep(CONFIG_VERIFY_DELAY)
+        mqtt = self._state.get("mqtt")
+        if mqtt is not None:
+            await mqtt.request(
+                self._serial, self._model, "getConfigFile", {"pid": self._serial}, timeout=6.0
+            )
+            await mqtt.request(
+                self._serial, self._model, "getDevSta", {"pid": self._serial}, timeout=6.0
+            )
+        if self.is_on != enabled:
+            _LOGGER.warning(
+                "Mars Pro: %s did not apply %s.timePeriod[0].enabled=%s (device reports %s)",
+                self._serial,
+                self._channel,
+                enabled,
+                self.is_on,
+            )
+        self.async_write_ha_state()
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self._async_set_enabled(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self._async_set_enabled(False)

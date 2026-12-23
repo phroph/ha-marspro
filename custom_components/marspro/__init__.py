@@ -1,4 +1,5 @@
 """Mars Pro integration for Home Assistant."""
+import asyncio
 import logging
 import os
 import time
@@ -13,35 +14,67 @@ from homeassistant.components.http.auth import async_sign_path
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.const import Platform, __version__ as HA_VERSION
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+)
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.loader import async_get_integration
 
+from .actuators import async_set_config_field
 from .const import (
     ALARM_FEED_PATH,
     DEVICE_IHUB10,
     DOMAIN,
     EVENT_ALARM,
     KNOWN_NO_ENTITY_TYPES,
+    LIGHT_CHANNELS,
     MASTER_OUTLET,
     MQTT_HOST,
     REPORT_FILENAME,
     SERVICE_FETCH_ALARM_FEED,
     SERVICE_GENERATE_REPORT,
+    SERVICE_SET_LIGHT_SCHEDULE,
+    SIGNAL_UPDATE_FMT,
     SUPPORTED_TYPES,
 )
 from .api import AuthError, MarsProAPI, parse_alarm_feed
 from .alarms import AlarmTracker, alarm_snapshot, resolve_alarm_cause
-from .climate_config import CONFIG_POLL_SECONDS, config_file, missing_blocks
+from .climate_config import (
+    CONFIG_POLL_SECONDS,
+    CONFIG_VERIFY_DELAY,
+    WRITABLE_TYPES,
+    config_file,
+    missing_blocks,
+)
 from .mqtt_client import MarsProMQTT
 from .probe import build_report, probe_device
+from .schedule_config import (
+    LIGHT_MAX_BRIGHTNESS,
+    LIGHT_MIN_BRIGHTNESS,
+    LIGHT_MODES,
+    apply_day_time,
+    apply_light_schedule,
+    light_time_period,
+    time_to_seconds,
+)
 from .wake import WakeTracker
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SENSOR, Platform.SWITCH, Platform.LIGHT, Platform.FAN, Platform.BINARY_SENSOR,
-             Platform.NUMBER]
+PLATFORMS = [
+    Platform.SENSOR,
+    Platform.SWITCH,
+    Platform.LIGHT,
+    Platform.FAN,
+    Platform.BINARY_SENSOR,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.TIME,
+]
 
 ISSUES_URL = "https://github.com/inzemix/ha-marspro/issues/new"
 
@@ -69,6 +102,22 @@ SERVICE_FETCH_ALARM_FEED_SCHEMA = vol.Schema(
         vol.Optional("page", default=1): vol.All(
             vol.Coerce(int), vol.Range(min=1, max=20)
         ),
+    }
+)
+
+SERVICE_SET_LIGHT_SCHEDULE_SCHEMA = vol.Schema(
+    {
+        vol.Optional("serial"): cv.string,
+        vol.Optional("channel", default="light"): vol.In(LIGHT_CHANNELS),
+        vol.Optional("mode"): vol.In(LIGHT_MODES),
+        vol.Optional("start_time"): cv.time,
+        vol.Optional("end_time"): cv.time,
+        vol.Optional("brightness"): vol.All(
+            vol.Coerce(int), vol.Range(min=LIGHT_MIN_BRIGHTNESS, max=LIGHT_MAX_BRIGHTNESS)
+        ),
+        vol.Optional("enabled"): cv.boolean,
+        vol.Optional("weekmask"): vol.All(vol.Coerce(int), vol.Range(min=0, max=127)),
+        vol.Optional("sync_day_time", default=False): cv.boolean,
     }
 )
 
@@ -377,6 +426,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     if missing := missing_blocks(config_file(state, serial)):
                         _LOGGER.debug("Mars Pro: %s reports no %s in its configuration",
                                       serial, ", ".join(missing))
+            async_dispatcher_send(hass, SIGNAL_UPDATE_FMT.format(serial=serial))
 
     def on_mqtt_reconnect():
         """Called after successful MQTT reconnection — restore masterOn + poll."""
@@ -534,6 +584,116 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         return result
 
+    async def async_set_light_schedule(call: ServiceCall) -> None:
+        """Atomically update a controller's light mode/schedule (and optionally dayTime)."""
+        target_serial = call.data.get("serial")
+        channel = call.data["channel"]
+        mode = call.data.get("mode")
+        start_val = call.data.get("start_time")
+        end_val = call.data.get("end_time")
+        brightness = call.data.get("brightness")
+        enabled = call.data.get("enabled")
+        weekmask = call.data.get("weekmask")
+        sync_day_time = call.data["sync_day_time"]
+
+        has_light_change = any(
+            v is not None for v in (mode, start_val, end_val, brightness, enabled, weekmask)
+        )
+        if not has_light_change and not sync_day_time:
+            raise HomeAssistantError(
+                "set_light_schedule requires at least one schedule field or sync_day_time=true."
+            )
+
+        candidates: list[tuple[dict, dict]] = []
+        for entry_state in hass.data.get(DOMAIN, {}).values():
+            if not isinstance(entry_state, dict):
+                continue
+            for dev in entry_state.get("devices", []):
+                if target_serial is not None:
+                    if dev.get("serial") == target_serial:
+                        candidates.append((entry_state, dev))
+                elif dev.get("productType") in WRITABLE_TYPES:
+                    candidates.append((entry_state, dev))
+
+        if not candidates:
+            if target_serial is not None:
+                raise HomeAssistantError(f"Mars Pro device {target_serial!r} not found.")
+            raise HomeAssistantError(
+                f"No writable Mars Pro controller ({', '.join(WRITABLE_TYPES)}) is loaded."
+            )
+        if len(candidates) > 1:
+            serials = ", ".join(d["serial"] for _, d in candidates)
+            raise HomeAssistantError(
+                f"Multiple writable Mars Pro controllers found ({serials}); specify 'serial'."
+            )
+
+        target_state, dev = candidates[0]
+        if dev.get("productType") not in WRITABLE_TYPES:
+            raise HomeAssistantError(
+                f"Writing light schedules is only validated on {', '.join(WRITABLE_TYPES)} "
+                f"(device {dev['serial']} is {dev.get('productType')})."
+            )
+
+        serial = dev["serial"]
+        model = dev["model"]
+        start_secs = time_to_seconds(start_val) if start_val is not None else None
+        end_secs = time_to_seconds(end_val) if end_val is not None else None
+
+        if has_light_change:
+            sent = await async_set_config_field(
+                hass,
+                target_state,
+                serial,
+                model,
+                ["device", channel],
+                transform=lambda cur: apply_light_schedule(
+                    cur,
+                    mode=mode,
+                    start_time=start_secs,
+                    end_time=end_secs,
+                    brightness=brightness,
+                    enabled=enabled,
+                    weekmask=weekmask,
+                    create_if_missing=True,
+                ),
+                strict=True,
+            )
+            if not sent:
+                raise HomeAssistantError(
+                    f"{serial} did not answer the configuration read; "
+                    f"{channel} schedule was not changed."
+                )
+
+        if sync_day_time:
+            period = light_time_period(target_state, serial, channel) or {}
+            day_start = start_secs if start_secs is not None else period.get("startTime")
+            day_end = end_secs if end_secs is not None else period.get("endTime")
+            if day_start is not None or day_end is not None:
+                sent_day = await async_set_config_field(
+                    hass,
+                    target_state,
+                    serial,
+                    model,
+                    ["target", "dayTime"],
+                    transform=lambda cur: apply_day_time(
+                        cur,
+                        start_time=int(day_start) if day_start is not None else None,
+                        end_time=int(day_end) if day_end is not None else None,
+                    ),
+                    strict=True,
+                )
+                if not sent_day:
+                    raise HomeAssistantError(
+                        f"{serial} did not answer the configuration read; "
+                        f"target.dayTime was not updated."
+                    )
+
+        await asyncio.sleep(CONFIG_VERIFY_DELAY)
+        active_mqtt = target_state.get("mqtt")
+        if active_mqtt is not None:
+            await active_mqtt.request(serial, model, "getConfigFile", {"pid": serial}, timeout=6.0)
+            await active_mqtt.request(serial, model, "getDevSta", {"pid": serial}, timeout=6.0)
+
     if not hass.services.has_service(DOMAIN, SERVICE_FETCH_ALARM_FEED):
         hass.services.async_register(
             DOMAIN,
@@ -549,6 +709,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_GENERATE_REPORT,
             async_generate_device_report,
             schema=SERVICE_GENERATE_REPORT_SCHEMA,
+        )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_SET_LIGHT_SCHEDULE):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_SET_LIGHT_SCHEDULE,
+            async_set_light_schedule,
+            schema=SERVICE_SET_LIGHT_SCHEDULE_SCHEMA,
         )
 
     if not hass.data.get(f"{DOMAIN}_report_view_registered"):

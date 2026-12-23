@@ -49,8 +49,11 @@ KNOWN_NO_ENTITY_TYPES = {
 # can open it with the File Editor and paste it into a GitHub issue.
 SERVICE_GENERATE_REPORT = "generate_device_report"
 SERVICE_FETCH_ALARM_FEED = "fetch_alarm_feed"
+SERVICE_SET_LIGHT_SCHEDULE = "set_light_schedule"
 REPORT_FILENAME = "marspro_device_report.txt"
 SUPPORTED_TYPES = (DEVICE_IHUB10, DEVICE_CB43)
+LIGHT_CHANNELS = ("light", "light2")
+SIGNAL_UPDATE_FMT = f"{DOMAIN}_update_{{serial}}"
 
 # Home Assistant event fired once per new device alarm (issue #5). An iHub Pro
 # reports no alarm state inside its actuator blocks, only the sticky `alarmLast`

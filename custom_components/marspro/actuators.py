@@ -15,6 +15,8 @@ When the device does not answer the configuration read in time we fall back to
 the previous partial write rather than dropping the command: same observable
 behaviour as before, minus the protection.
 """
+from collections.abc import Callable
+import copy
 import logging
 
 _LOGGER = logging.getLogger(__name__)
@@ -62,15 +64,20 @@ def _cached_reply(state: dict, serial: str) -> dict | None:
 async def async_set_config_field(hass, state: dict, serial: str, model: str,
                                  key_path: list, changes: dict | None = None,
                                  drop: tuple = (), refresh: bool = True,
-                                 strict: bool = False) -> bool:
+                                 strict: bool = False,
+                                 transform: Callable[[dict], dict] | None = None) -> bool:
     """Write ``changes`` at ``keyPath`` while preserving every other field.
 
     ``drop`` names fields to remove, which is how "off" is expressed on this
     platform (a switched-off actuator has no ``mOnOff`` key at all).
 
+    ``transform``, when provided, receives a deep copy of the current object
+    at ``keyPath`` and returns the replacement object (useful for updating
+    nested structures like ``timePeriod[0]`` without clobbering sibling fields).
+
     ``strict`` refuses to write unless the device itself answered the read:
     no cached copy, no partial write. Used where a dropped sibling field would
-    change real regulation (climate targets, alarm bands).
+    change real regulation (climate targets, alarm bands, light schedules).
 
     Returns True when the command was published, False when there is no
     connection to publish on (or, with ``strict``, no fresh read).
@@ -109,7 +116,9 @@ async def async_set_config_field(hass, state: dict, serial: str, model: str,
         )
         current = {}
 
-    payload_object = dict(current)
+    payload_object = copy.deepcopy(current)
+    if transform is not None:
+        payload_object = transform(payload_object)
     payload_object.update(changes or {})
     for field in drop:
         payload_object.pop(field, None)
