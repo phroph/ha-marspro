@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import time as dt_time
 import importlib.util
-from pathlib import Path
 import sys
 import types
+from datetime import time as dt_time
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest

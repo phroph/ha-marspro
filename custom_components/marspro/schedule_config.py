@@ -67,7 +67,7 @@ LIGHT_CHANNEL_LABELS: dict[str, str] = {
 }
 
 
-def seconds_to_time(seconds: int | float | None) -> dt_time | None:
+def seconds_to_time(seconds: float | None) -> dt_time | None:
     """Convert seconds-since-midnight to ``datetime.time``, or None if invalid."""
     if seconds is None or isinstance(seconds, bool):
         return None
@@ -101,7 +101,7 @@ def time_to_seconds(value: dt_time | str) -> int:
     elif isinstance(value, dt_time):
         parsed = value
     else:
-        raise ValueError(f"Expected datetime.time or HH:MM[:SS] string, got {type(value).__name__}")
+        raise TypeError(f"Expected datetime.time or HH:MM[:SS] string, got {type(value).__name__}")
 
     total = parsed.hour * 3600 + parsed.minute * 60 + parsed.second
     rounded_minutes = round(total / 60)
@@ -109,7 +109,7 @@ def time_to_seconds(value: dt_time | str) -> int:
     return clamped_seconds
 
 
-def format_seconds_hhmm(seconds: int | float | None) -> str | None:
+def format_seconds_hhmm(seconds: float | None) -> str | None:
     """Format seconds-since-midnight as ``HH:MM`` for display attributes."""
     parsed = seconds_to_time(seconds)
     if parsed is None:

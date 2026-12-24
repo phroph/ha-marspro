@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import ClassVar
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
@@ -45,7 +46,7 @@ class MarsProLightModeSelect(SelectEntity):
     """Operating mode of a controller light channel (``device.light*.modeType``)."""
 
     _attr_icon = "mdi:lightbulb-auto"
-    _attr_options = list(LIGHT_MODES)
+    _attr_options: ClassVar[list[str]] = list(LIGHT_MODES)
     _attr_translation_key = "light_mode"
 
     def __init__(self, state: dict, device_info: dict, channel: str) -> None:

@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import time as dt_time
 import logging
+from datetime import time as dt_time
 
 from homeassistant.components.time import TimeEntity
 from homeassistant.config_entries import ConfigEntry
