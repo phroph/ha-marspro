@@ -2,8 +2,8 @@
 import asyncio
 import logging
 import os
-import time
 from datetime import datetime, timedelta, timezone
+from time import monotonic as _monotonic
 
 import voluptuous as vol
 from aiohttp import web
@@ -382,7 +382,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # The master was switched off on purpose from Home Assistant: that
             # deliberate choice is not overridden.
             return
-        if wake.observe(serial, time.monotonic(), _master_on(serial)):
+        if wake.observe(serial, _monotonic(), _master_on(serial)):
             wake_ihub(dev, 1)
 
     def on_mqtt_message(topic: str, data: dict):
@@ -480,7 +480,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     controllers = [d for d in devices if d["productType"] in SUPPORTED_TYPES]
 
     def poll_config():
-        state["_config_polled"] = time.monotonic()
+        state["_config_polled"] = _monotonic()
         for dev in controllers:
             mqtt.publish(dev["serial"], dev["model"], "getConfigFile",
                          {"pid": dev["serial"]})
@@ -498,7 +498,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         for dev in devices:
             mqtt.publish(dev["serial"], dev["model"], "getDevSta",
                          {"pid": dev["serial"]})
-        if time.monotonic() - state.get("_config_polled", 0) >= CONFIG_POLL_SECONDS:
+        if _monotonic() - state.get("_config_polled", 0) >= CONFIG_POLL_SECONDS:
             poll_config()
         state["_poll_timer"] = hass.loop.call_later(60,
             lambda: hass.async_create_task(periodic_poll()))

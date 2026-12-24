@@ -1,6 +1,7 @@
 """Unit tests for CB43 light schedule/mode config helpers and RMW writes."""
 from __future__ import annotations
 
+import ast
 import asyncio
 import importlib.util
 import sys
@@ -253,3 +254,16 @@ def test_async_set_config_field_with_transform_and_strict():
     )
     assert ok_timeout is False
     assert published == []
+
+
+def test_init_does_not_shadow_time_platform_module():
+    """Guard against ``import time`` in __init__.py being shadowed by ``marspro.time``."""
+    init_src = (PKG_DIR / "__init__.py").read_text(encoding="utf-8")
+    tree = ast.parse(init_src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not (alias.name == "time" and alias.asname is None), (
+                    "Bare `import time` in __init__.py is shadowed when HA imports "
+                    "custom_components.marspro.time; use `from time import ...` or alias it."
+                )
