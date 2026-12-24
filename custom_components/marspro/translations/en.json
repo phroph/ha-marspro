@@ -19,5 +19,16 @@
         "abort": {
             "already_configured": "This account is already configured."
         }
+    },
+    "entity": {
+        "select": {
+            "light_mode": {
+                "state": {
+                    "manual": "Manual",
+                    "timer_dimming": "Timer (Dimming)",
+                    "timer_ppfd": "Timer (PPFD)"
+                }
+            }
+        }
     }
 }

@@ -73,3 +73,90 @@ generate_device_report:
           min: 3
           max: 60
           unit_of_measurement: seconds
+
+set_light_schedule:
+  name: Set light schedule
+  description: >
+    Atomically update a CB43 controller's light operating mode and daily timer
+    schedule (timePeriod[0]), and optionally keep the controller's climate
+    day/night window (target.dayTime) synchronized with the same start and end
+    times. Uses strict read-modify-write and verifies the updated configuration
+    from the device.
+  fields:
+    serial:
+      name: Controller serial
+      description: >
+        Device serial (e.g. B8F86263C030). Optional when only one writable
+        controller is configured.
+      required: false
+      selector:
+        text:
+    channel:
+      name: Light channel
+      description: Which RJ12 dimmer channel to configure.
+      required: false
+      default: light
+      selector:
+        select:
+          options:
+            - label: Light 1
+              value: light
+            - label: Light 2
+              value: light2
+    mode:
+      name: Operating mode
+      description: Switch the channel between Manual, Timer (Dimming), and Timer (PPFD).
+      required: false
+      selector:
+        select:
+          options:
+            - label: Manual
+              value: manual
+            - label: Timer (Dimming)
+              value: timer_dimming
+            - label: Timer (PPFD)
+              value: timer_ppfd
+    start_time:
+      name: Start time
+      description: Daily lights-on time (rounded to the nearest minute).
+      required: false
+      selector:
+        time:
+    end_time:
+      name: End time
+      description: Daily lights-off time (rounded to the nearest minute).
+      required: false
+      selector:
+        time:
+    brightness:
+      name: Brightness
+      description: Scheduled brightness percentage (10–100%).
+      required: false
+      selector:
+        number:
+          min: 10
+          max: 100
+          unit_of_measurement: "%"
+    enabled:
+      name: Schedule enabled
+      description: Enable or disable timePeriod[0].
+      required: false
+      selector:
+        boolean:
+    weekmask:
+      name: Day-of-week bitmask
+      description: 7-bit mask of active days (127 = every day).
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 127
+    sync_day_time:
+      name: Sync climate day window
+      description: >
+        Also write the same start and end times to target.dayTime so day/night
+        climate targets follow the light schedule.
+      required: false
+      default: false
+      selector:
+        boolean:
